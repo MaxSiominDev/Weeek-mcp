@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx2
 
 from .config import Config
 from .errors import SessionExpired, WeeekError
 from .files import store
-from .files.download import fetch_attachments, fetch_comment_images
+from .files.download import Downloaded, fetch_attachments, fetch_comment_images
 from .render.board import render as render_board
 from .render.task import Names, render
 from .session import auth, browser, credentials, storage
@@ -22,6 +22,16 @@ from .session.storage import StoredSession
 from .url import BoardRef, TaskRef, parse_board_ref, parse_task_ref
 
 TIMEOUT = 30.0
+FULL_TASK_CONCURRENCY = 5
+
+
+@dataclass
+class _TaskContent:
+    task: dict
+    comments: list[dict]
+    attachments: list[Downloaded]
+    comment_images: dict[str, Downloaded]
+    warnings: list[str]
 
 
 @dataclass
@@ -30,6 +40,7 @@ class _BoardSnapshot:
     names: Names
     columns: list[tuple[dict, list[dict]]]
     warnings: list[str]
+    full_tasks: dict[int, _TaskContent] = field(default_factory=dict)
 
 
 async def get_task(
@@ -37,7 +48,6 @@ async def get_task(
 ) -> str:
     ref = parse_task_ref(raw_url)
     session = config.require_session()
-    warnings: list[str] = []
 
     store.sweep()
 
@@ -54,34 +64,17 @@ async def get_task(
         (task, names, files), workspace_id, private = await _run_with_renewal(
             session, client, read
         )
-
-        comments = [c for c in task.get("comments") or [] if isinstance(c, dict)]
-
-        expected = task.get("commentsCount")
-        if isinstance(expected, int) and expected != len(comments):
-            warnings.append(
-                f"Weeek reports {expected} comments but returned {len(comments)}. "
-                "Some may be missing from this response."
-            )
-
-        directory = store.task_dir(ref.task_id)
-        images: list[ImageRef] = collect_images([body_of(task)])
-        images += collect_images([body_of(c) for c in comments])
-        attachments, comment_images = await asyncio.gather(
-            fetch_attachments(private, files, directory),
-            fetch_comment_images(private, images, directory),
-        )
-
+        content = await _collect_task_content(private, ref.task_id, task, files)
         _persist_refreshed(private, session, workspace_id)
 
     return render(
-        task,
+        content.task,
         url=_permalink(workspace_id, ref.task_id),
         names=names,
-        comments=comments,
-        attachments=attachments,
-        comment_images=comment_images,
-        warnings=warnings,
+        comments=content.comments,
+        attachments=content.attachments,
+        comment_images=content.comment_images,
+        warnings=content.warnings,
     )
 
 
@@ -98,6 +91,8 @@ async def list_board_tasks(
 
     ref = parse_board_ref(raw_url)
     session = config.require_session()
+    if detail == "full":
+        store.sweep()
 
     async with AsyncExitStack() as stack:
         if client is None:
@@ -112,12 +107,26 @@ async def list_board_tasks(
         snapshot, workspace_id, private = await _run_with_renewal(session, client, read)
         _persist_refreshed(private, session, workspace_id)
 
+    full_tasks = {
+        task_id: render(
+            content.task,
+            url=_permalink(workspace_id, task_id),
+            names=snapshot.names,
+            comments=content.comments,
+            attachments=content.attachments,
+            comment_images=content.comment_images,
+            warnings=content.warnings,
+            heading_level=3,
+        )
+        for task_id, content in snapshot.full_tasks.items()
+    }
+
     return render_board(
         snapshot.board,
         workspace_id=workspace_id,
         columns=snapshot.columns,
-        names=snapshot.names,
         detail=detail,
+        full_tasks=full_tasks,
         warnings=snapshot.warnings,
     )
 
@@ -179,7 +188,7 @@ async def _read(
 async def _read_board(
     private: SessionApi, ref: BoardRef, column: str | None, detail: str
 ) -> _BoardSnapshot:
-    board, members = await _board_and_members(private, ref, detail)
+    board, members, projects = await _board_lookups(private, ref, detail)
     statuses = [
         status
         for status in board.get("statuses") or []
@@ -199,24 +208,118 @@ async def _read_board(
         columns.append((status, tasks))
         _warn_on_count_mismatch(status, tasks, warnings)
 
-    names = Names(people=_people_names(members))
-    return _BoardSnapshot(board=board, names=names, columns=columns, warnings=warnings)
+    full_tasks: dict[int, _TaskContent] = {}
+    if detail == "full":
+        task_ids = list(
+            dict.fromkeys(task["id"] for _, tasks in columns for task in tasks)
+        )
+        contents = await _load_full_tasks(private, ref.workspace_id, task_ids)
+        full_tasks = dict(zip(task_ids, contents, strict=True))
+
+    names = _names(members, projects)
+    return _BoardSnapshot(
+        board=board,
+        names=names,
+        columns=columns,
+        warnings=warnings,
+        full_tasks=full_tasks,
+    )
 
 
-async def _board_and_members(
+async def _board_lookups(
     private: SessionApi, ref: BoardRef, detail: str
-) -> tuple[dict, list]:
+) -> tuple[dict, list, list]:
     requests = [private.board(ref.workspace_id, ref.board_id)]
     if detail == "full":
         requests.append(private.members(ref.workspace_id))
+        requests.append(private.projects(ref.workspace_id))
     outcomes = await asyncio.gather(*requests, return_exceptions=True)
 
     board = outcomes[0]
     if isinstance(board, BaseException):
         raise board
 
-    members = outcomes[1] if detail == "full" else []
-    return board, members if isinstance(members, list) else []
+    if detail != "full":
+        return board, [], []
+    members = outcomes[1]
+    projects = outcomes[2]
+    return (
+        board,
+        members if isinstance(members, list) else [],
+        projects if isinstance(projects, list) else [],
+    )
+
+
+async def _load_full_tasks(
+    private: SessionApi, workspace_id: int, task_ids: list[int]
+) -> list[_TaskContent]:
+    if not task_ids:
+        return []
+
+    results: list = [None] * len(task_ids)
+    failures: list[tuple[int, Exception]] = []
+    pending = iter(enumerate(task_ids))
+
+    async def worker() -> None:
+        while not failures:
+            try:
+                index, task_id = next(pending)
+            except StopIteration:
+                return
+            try:
+                results[index] = await _load_full_task(private, workspace_id, task_id)
+            except Exception as exc:  # noqa: BLE001
+                failures.append((index, exc))
+                return
+
+    workers = min(FULL_TASK_CONCURRENCY, len(task_ids))
+    await asyncio.gather(*(worker() for _ in range(workers)))
+    if failures:
+        _, exc = min(failures, key=lambda failure: failure[0])
+        raise exc
+    return results
+
+
+async def _load_full_task(
+    private: SessionApi, workspace_id: int, task_id: int
+) -> _TaskContent:
+    task, files = _first_error_or(
+        await asyncio.gather(
+            private.task_with_comments(workspace_id, task_id),
+            private.task_files(workspace_id, task_id),
+            return_exceptions=True,
+        )
+    )
+    return await _collect_task_content(private, task_id, task, files)
+
+
+async def _collect_task_content(
+    private: SessionApi, task_id: int, task: dict, files: list[dict]
+) -> _TaskContent:
+    comments = [c for c in task.get("comments") or [] if isinstance(c, dict)]
+
+    warnings: list[str] = []
+    expected = task.get("commentsCount")
+    if isinstance(expected, int) and expected != len(comments):
+        warnings.append(
+            f"Weeek reports {expected} comments but returned {len(comments)}. "
+            "Some may be missing from this response."
+        )
+
+    directory = store.task_dir(task_id)
+    images: list[ImageRef] = collect_images([body_of(task)])
+    images += collect_images([body_of(c) for c in comments])
+    attachments, comment_images = await asyncio.gather(
+        fetch_attachments(private, files, directory),
+        fetch_comment_images(private, images, directory),
+    )
+    return _TaskContent(
+        task=task,
+        comments=comments,
+        attachments=attachments,
+        comment_images=comment_images,
+        warnings=warnings,
+    )
 
 
 def _select_columns(statuses: list[dict], column: str | None) -> list[dict]:
@@ -304,6 +407,10 @@ async def _lookups(private: SessionApi, workspace_id: int) -> Names:
     members, projects = await asyncio.gather(
         private.members(workspace_id), private.projects(workspace_id), return_exceptions=True
     )
+    return _names(members, projects)
+
+
+def _names(members: object, projects: object) -> Names:
     names = Names()
     if isinstance(members, list):
         names.people = _people_names(members)

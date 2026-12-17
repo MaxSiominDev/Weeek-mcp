@@ -35,22 +35,27 @@ def render(
     attachments: list[Downloaded],
     comment_images: dict[str, Downloaded],
     warnings: list[str] | None = None,
+    heading_level: int = 1,
 ) -> str:
-    parts = [_header(task, url, names), _description(task, comment_images)]
+    parts = [
+        _header(task, url, names, heading_level),
+        _description(task, comment_images, heading_level + 1),
+    ]
 
     if attachments:
-        parts.append(_attachments(attachments))
-    parts.append(_comments(comments, names, comment_images))
+        parts.append(_attachments(attachments, heading_level + 1))
+    parts.append(_comments(comments, names, comment_images, heading_level + 1))
 
     if warnings:
-        parts.append("## Warnings\n" + "\n".join(f"- {w}" for w in warnings))
+        heading = "#" * (heading_level + 1)
+        parts.append(f"{heading} Warnings\n" + "\n".join(f"- {w}" for w in warnings))
 
     return "\n\n".join(part for part in parts if part)
 
 
-def _header(task: dict, url: str, names: Names) -> str:
+def _header(task: dict, url: str, names: Names, heading_level: int) -> str:
     title = task.get("title") or "(untitled)"
-    lines = [f"# {title}", ""]
+    lines = [f"{'#' * heading_level} {title}", ""]
 
     facts: list[str] = [f"Task {task.get('id')}", url]
     lines.append(" · ".join(facts))
@@ -90,14 +95,15 @@ def _header(task: dict, url: str, names: Names) -> str:
     return "\n".join(lines)
 
 
-def _description(task: dict, images: dict[str, Downloaded]) -> str:
+def _description(task: dict, images: dict[str, Downloaded], heading_level: int) -> str:
     # The body is the same ProseMirror dialect comments use, images included.
     body = to_markdown(body_of(task), image_text=lambda ref: _image_line(ref, images))
-    return f"## Description\n\n{body}" if body else "## Description\n\n_(empty)_"
+    heading = "#" * heading_level
+    return f"{heading} Description\n\n{body}" if body else f"{heading} Description\n\n_(empty)_"
 
 
-def _attachments(attachments: list[Downloaded]) -> str:
-    lines = ["## Attachments", ""]
+def _attachments(attachments: list[Downloaded], heading_level: int) -> str:
+    lines = [f"{'#' * heading_level} Attachments", ""]
     viewable = [a for a in attachments if a.viewable]
     if viewable:
         lines.append(
@@ -118,29 +124,32 @@ def _attachments(attachments: list[Downloaded]) -> str:
     return "\n".join(lines)
 
 
-def _comments(comments: list[dict], names: Names, images: dict[str, Downloaded]) -> str:
+def _comments(
+    comments: list[dict], names: Names, images: dict[str, Downloaded], heading_level: int
+) -> str:
+    heading = "#" * heading_level
     if not comments:
-        return "## Comments\n\n_(none)_"
+        return f"{heading} Comments\n\n_(none)_"
 
-    lines = [f"## Comments ({len(comments)})", ""]
+    lines = [f"{heading} Comments ({len(comments)})", ""]
     # An id-less comment must not key None.
     by_id = {c["id"]: c for c in comments if isinstance(c, dict) and c.get("id") is not None}
 
     for comment in comments:
         if not isinstance(comment, dict):
             continue
-        lines.append(_comment(comment, by_id, names, images))
+        lines.append(_comment(comment, by_id, names, images, heading_level + 1))
     return "\n".join(lines)
 
 
 def _comment(
-    comment: dict, by_id: dict, names: Names, images: dict[str, Downloaded]
+    comment: dict, by_id: dict, names: Names, images: dict[str, Downloaded], level: int
 ) -> str:
     author = _author(comment, names)
     when = format_date(comment.get("sentAt") or "")
     edited = " (edited)" if comment.get("isUpdated") else ""
 
-    head = f"### {author}, {when}{edited}"
+    head = f"{'#' * level} {author}, {when}{edited}"
     parent_id = comment.get("parentId")
     parent = by_id.get(parent_id) if parent_id is not None else None
     if parent is not None:

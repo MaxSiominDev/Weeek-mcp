@@ -35,12 +35,16 @@ List every task on a Weeek board, grouped by column. Accepts a board link like \
 https://app.weeek.net/ws/{workspace}/project/{project}/board/{board}.
 
 Completed tasks are included and marked. By default each task is one compact line \
-with its id, title, and completed flag. Set detail to "full" to add status, \
-priority, type, assignees, author, dates, comment and file counts, and a task link.
+with its id, title, and completed flag. Set detail to "full" to fetch every task's \
+full content the same way weeek_get_task does: description, comments, attachments \
+downloaded to /tmp and reported as absolute paths, plus task links and metadata. \
+Full detail can be slow on a whole board, so prefer a column filter when you only \
+need one column.
 
 Pass column to list only one column, by name or numeric id, for example "Backlog". \
-Use a task id or link from this list with weeek_get_task to read that task in full. \
-This tool cannot write to Weeek.\
+Images (screenshots, pasted pictures in comments) are downloaded to /tmp and \
+reported as absolute file paths. They are NOT included in this tool's output, so \
+open them with the Read tool to actually see them. This tool cannot write to Weeek.\
 """
 
 
@@ -104,8 +108,9 @@ def build() -> MCPServer:
             Literal["compact", "full"],
             Field(
                 description=(
-                    "compact (default) gives id, title and completed flag; full adds "
-                    "status, priority, type, assignees, author, dates, counts and a link."
+                    "compact (default) gives id, title and completed flag; full returns "
+                    "each task in full like weeek_get_task, including description, "
+                    "comments and downloaded file paths."
                 )
             ),
         ] = "compact",
