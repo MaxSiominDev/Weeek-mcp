@@ -1,61 +1,29 @@
 # weeek-mcp
 
-Paste a [Weeek](https://weeek.net) task link into your AI assistant to read the
-whole task: its title, description, comments, and any attached screenshots.
+A read-only MCP server for [Weeek](https://weeek.net).
 
-Built for one workflow: getting screenshots from Weeek into a chat without
-downloading and uploading them by hand. It can also list the tasks on a board,
-grouped by column
+Give your AI assistant a task link, and it can read the entire task, including its description, comments and screenshots. No need to download attachments and upload them to the chat yourself.
 
-## What it does and does not do
+## Features
 
-| | |
-|---|---|
-| Reads a task from any Weeek link shape | yes |
-| Description | yes |
-| Comments, in order, rendered as Markdown | yes |
-| Screenshots and file attachments | downloaded to disk, paths returned |
-| Images posted inside comments | yes |
-| Lists every task on a board (optional column filter, compact or full rows) | yes |
-| Anything else in Weeek (search, projects, CRM) | **no, by design** |
-| Writing anything back to Weeek | **no, this server is read-only** |
+- Read tasks from Weeek links or task IDs.
+- Read comments and download attachments, including images posted in comments.
+- List board tasks by column, including completed tasks.
+- Automatically renew expired sessions.
 
-Comments are **required**, not optional. If the session cannot read them, the whole
-call fails. If fewer comments are returned than Weeek reports, the output tells
-you how many are missing.
+The server is intentionally limited to reading tasks and boards. It doesn't modify anything in Weeek.
 
-## Listing a board
+## Installation
 
-Pass a board link like `https://app.weeek.net/ws/{workspace}/project/{project}/board/{board}`
-to the `weeek_list_board_tasks` tool. It returns every task on the board, grouped
-by column and including completed tasks. Use `column` (a column name or id) to
-narrow it to one column, and `detail="full"` to add assignees, dates, counts and
-task links to each row. To read a task from the list in full, pass its id or link
-to `weeek_get_task`.
-
-## Install
-
-Needs Python 3.14. The simplest way is [uv](https://docs.astral.sh/uv/getting-started/installation/),
-which fetches Python itself:
+Requires Python 3.14. Using [uv](https://docs.astral.sh/uv/getting-started/installation/) is recommended:
 
 ```bash
 uv tool install 'weeek-mcp[browser] @ git+https://github.com/MaxSiominDev/weeek-mcp'
 ```
 
-pipx and plain pip install the same spec:
+Add the server to your MCP client's configuration:
 
-```bash
-pipx install 'weeek-mcp[browser] @ git+https://github.com/MaxSiominDev/weeek-mcp'
-pip install 'weeek-mcp[browser] @ git+https://github.com/MaxSiominDev/weeek-mcp'
-```
-
-The `[browser]` extra lets the server re-read the session from your browser on its
-own when it lapses. Drop it only if you sign in with an email + password.
-
-Then point your client at the server:
-
-```jsonc
-// claude_desktop_config.json / .mcp.json
+```json
 {
   "mcpServers": {
     "weeek": {
@@ -65,91 +33,54 @@ Then point your client at the server:
 }
 ```
 
-Then sign in once using the command that matches how you log in to Weeek.
+## Authentication
+
+If you're already logged into Weeek in Chrome, run:
 
 ```bash
-weeek-mcp login --from-browser   # recommended
-weeek-mcp login                  # email + password
-weeek-mcp login --cookie         # paste a cookie by hand
-weeek-mcp doctor                 # check it worked
+weeek-mcp login --from-browser
+weeek-mcp doctor
 ```
 
-`--from-browser` reads the session from a browser where you're already logged in.
-It uses Chrome by default; pass a browser name to use another, such as
-`--from-browser arc`. This is the easiest option and works for Google/SSO accounts
-that don't have a password. The first read triggers a one-time OS keychain
-permission prompt. Approve it to continue.
+This also works with Google and SSO accounts. You may need to grant access to your OS keychain.
 
-## Why signing in is required
+Other login options:
 
-Everything this server reads comes from Weeek's internal API, the same one its web
-app uses. That API authenticates requests with a browser session cookie. API tokens
-aren't an alternative. Weeek restricted them to project owners, and even before
-that, the internal API returned a 401 for every bearer-token scheme, so reading
-comments has always required a session.
+```bash
+weeek-mcp login --from-browser arc  # Another browser
+weeek-mcp login                    # Email and password
+weeek-mcp login --cookie           # Manual session cookie
+weeek-mcp logout                   # Clear saved credentials
+```
 
-**Weeek sessions expire after about two hours** (`Set-Cookie: ... Max-Age=7200`).
-Your setup needs a way to renew the session. There are three options.
+Weeek sessions expire after about two hours. Browser and password-based login support automatic renewal.
 
-### Read it from the browser: `weeek-mcp login --from-browser` (recommended)
+For manual cookie login, copy the full `Cookie` request header from a request to `api.weeek.net` in your browser's Network tab. Include the `remember_app_*` cookie for automatic session renewal.
 
-Reads `weeek_session` directly from your browser's cookie store. The cookie is
-`HttpOnly`, so page scripts can't access it, but it is stored in the browser's
-database. No password or DevTools needed. While you remain logged in, the browser
-keeps a live cookie, which the server can read again if its saved session expires.
+Passwords are stored in the OS keychain. Session cookies are stored locally in `~/.config/weeek-mcp/session` with restricted permissions.
 
-Chromium browsers encrypt cookies with a key stored in the OS keychain. The first
-read triggers a one-time permission prompt asking you to allow access.
-If the browser has locked its cookie database, reading may fail. Close the browser
-and try again.
+## Tools
 
-Needs the `[browser]` extra from the install command above.
+### `weeek_get_task`
 
-### Password accounts: `weeek-mcp login`
+Accepts a task link or ID and returns the task details, comments and attachment paths.
 
-Signs in through Weeek's login endpoint and signs in again automatically when the
-session expires. Your password is stored in the **OS keychain** (macOS Keychain,
-GNOME Keyring, or Windows Credential Locker), never in a file.
+Comments are required. If they cannot be retrieved, the call fails.
 
-Weeek limits sign-in to 5 attempts per window.
+Attachments are downloaded to `/tmp/weeek-mcp/{task_id}/` rather than embedded in the response.
 
-### SSO accounts: `weeek-mcp login --cookie`
+### `weeek_list_board_tasks`
 
-If you log in with Google, your account has no password to use here. Instead, copy
-the session cookie from a browser where you're already logged in.
+Accepts a board link and returns its tasks grouped by column.
 
-1. Open `app.weeek.net` and log in.
-2. Open DevTools → **Network**, then click something in the app to generate requests.
-3. Select any request to `api.weeek.net` → **Request Headers** → copy the whole `Cookie:` line.
+Optional parameters:
 
-Use the Network tab, not the console. `weeek_session` is `HttpOnly`, so
-`document.cookie` cannot read it.
+- `column`: filter by column name or ID.
+- `detail="full"`: include assignees, dates, counts and task links.
 
-**Copy the entire line.** It also contains `remember_app_*`, Laravel's remember-me
-cookie, which lets Weeek sign you back in and issue a new session silently.
-The server checks every response for a new session cookie and saves it. With
-`remember_app_*` present, you only need to copy the cookies once. Without it, the
-session expires after two hours. `weeek-mcp doctor` tells you which case applies.
+## Limitations
 
-That cookie gives access to your account. Treat it like a password. If it leaks,
-log out of all Weeek sessions to invalidate it.
-
-Cookies are stored in `~/.config/weeek-mcp/session` with mode `0600`.
-`weeek-mcp logout` removes the session and any stored password.
-
-## Attachments
-
-Files are saved to `/tmp/weeek-mcp/{task_id}/` and returned as absolute paths,
-never embedded in the response. Inline base64 counts against the host's tool-output
-limit, and a single screenshot can exceed it. Returning a file also lets the client
-resize the image for the model instead of leaving that decision to the server.
-
-SVG and other formats that vision models cannot read are skipped.
-
-## Stability
-
-This server uses an **undocumented internal API**. It can break without notice
-when Weeek changes its web app.
+The server uses Weeek's undocumented internal API, which may change without notice. Authentication requires a browser session rather than an API token.
 
 ## License
 
