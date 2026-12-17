@@ -55,7 +55,7 @@ def _header(task: dict, url: str, names: Names) -> str:
     facts: list[str] = [f"Task {task.get('id')}", url]
     lines.append(" · ".join(facts))
 
-    state = "completed" if _truthy(task.get("completed")) else "open"
+    state = "completed" if is_truthy(task.get("completed")) else "open"
     detail = [f"**Status:** {state}"]
     priority = PRIORITIES.get(task.get("priority"))
     if priority:
@@ -79,11 +79,11 @@ def _header(task: dict, url: str, names: Names) -> str:
 
     dates = []
     if task.get("startDateTime"):
-        dates.append(f"starts {_date(task['startDateTime'])}")
+        dates.append(f"starts {format_date(task['startDateTime'])}")
     if task.get("dueDateTime"):
-        dates.append(f"due {_date(task['dueDateTime'])}")
+        dates.append(f"due {format_date(task['dueDateTime'])}")
     if task.get("createdAt"):
-        dates.append(f"created {_date(task['createdAt'])}")
+        dates.append(f"created {format_date(task['createdAt'])}")
     if dates:
         lines.append(f"**Dates:** {', '.join(dates)}")
 
@@ -137,7 +137,7 @@ def _comment(
     comment: dict, by_id: dict, names: Names, images: dict[str, Downloaded]
 ) -> str:
     author = _author(comment, names)
-    when = _date(comment.get("sentAt") or "")
+    when = format_date(comment.get("sentAt") or "")
     edited = " (edited)" if comment.get("isUpdated") else ""
 
     head = f"### {author}, {when}{edited}"
@@ -172,12 +172,12 @@ def _author(comment: dict, names: Names) -> str:
     return names.person(comment.get("userId"))
 
 
-def _truthy(value: Any) -> bool:
+def is_truthy(value: Any) -> bool:
     # Weeek mixes 0/1 and true/false, sometimes in one object.
     return value in (True, 1, "1")
 
 
-def _date(value: str) -> str:
+def format_date(value: str) -> str:
     text = value.replace("T", " ").replace("Z", "").strip()
     if text.endswith("+00:00"):
         text = text[: -len("+00:00")].strip()

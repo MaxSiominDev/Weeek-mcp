@@ -1,8 +1,10 @@
+import json
+
 import httpx2
 import pytest
 
 from conftest import UNAUTHENTICATED_BODY, client_returning, html_response, json_response
-from weeek_mcp.errors import SessionExpired, TaskNotFound, UnexpectedResponse
+from weeek_mcp.errors import BoardNotFound, SessionExpired, TaskNotFound, UnexpectedResponse
 from weeek_mcp.session.client import SessionApi
 
 COOKIES = {"weeek_session": "abc", "remember_app_59ba": "xyz"}
@@ -158,3 +160,51 @@ async def test_file_download_sends_the_cookie(recorded):
     await api.download("https://api.weeek.net/ws/424242/files/uuid")
 
     assert "weeek_session=abc" in recorded[0].headers["cookie"]
+
+
+async def test_board_metadata_is_returned_as_is(recorded):
+    payload = {"id": 2, "name": "Apps", "project_id": 2, "statuses": [{"id": 12}]}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        recorded.append(request)
+        return json_response(payload)
+
+    board = await SessionApi(COOKIES, client_returning(handler)).board(424242, 9)
+
+    assert board["name"] == "Apps"
+    assert recorded[0].url.path == "/ws/424242/tm/boards/9"
+
+
+async def test_a_missing_board_maps_404_to_board_not_found():
+    api = SessionApi(
+        COOKIES,
+        client_returning(lambda _: json_response({"message": "Record not found"}, 404)),
+    )
+
+    with pytest.raises(BoardNotFound, match="999"):
+        await api.board(424242, 999)
+
+
+async def test_board_payload_without_an_id_is_not_found():
+    api = SessionApi(COOKIES, client_returning(lambda _: json_response({"name": "Apps"})))
+
+    with pytest.raises(BoardNotFound):
+        await api.board(424242, 9)
+
+
+async def test_column_tasks_posts_page_window(recorded):
+    payload = {"success": True, "tasks": [{"id": 1}], "hasMoreTasks": False}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        recorded.append(request)
+        return json_response(payload)
+
+    api = SessionApi(COOKIES, client_returning(handler))
+    body = await api.column_tasks(424242, 12, offset=40)
+
+    assert body["tasks"][0]["id"] == 1
+    sent = recorded[0]
+    assert sent.method == "POST"
+    assert sent.url.path == "/ws/424242/tm/board-columns/12/tasks"
+    assert json.loads(sent.content) == {"perPage": 20, "offset": 40}
+    assert "weeek_session=abc" in sent.headers["cookie"]

@@ -25,6 +25,14 @@ class TaskNotFound(WeeekError):
         )
 
 
+class BoardNotFound(WeeekError):
+    def __init__(self, board_id: int) -> None:
+        super().__init__(
+            f"Weeek has no board {board_id} visible to this session. Check the link, "
+            "and that you are a member of the workspace the board lives in."
+        )
+
+
 class ApiError(WeeekError):
     def __init__(self, status: int, code: int | None, message: str) -> None:
         self.status, self.code, self.message = status, code, message

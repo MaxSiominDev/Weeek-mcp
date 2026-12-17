@@ -4,7 +4,8 @@ Paste a [Weeek](https://weeek.net) task link into your AI assistant to read the
 whole task: its title, description, comments, and any attached screenshots.
 
 Built for one workflow: getting screenshots from Weeek into a chat without
-downloading and uploading them by hand.
+downloading and uploading them by hand. It can also list the tasks on a board,
+grouped by column
 
 ## What it does and does not do
 
@@ -15,12 +16,22 @@ downloading and uploading them by hand.
 | Comments, in order, rendered as Markdown | yes |
 | Screenshots and file attachments | downloaded to disk, paths returned |
 | Images posted inside comments | yes |
-| Anything else in Weeek (search, projects, boards, CRM) | **no, by design** |
+| Lists every task on a board (optional column filter, compact or full rows) | yes |
+| Anything else in Weeek (search, projects, CRM) | **no, by design** |
 | Writing anything back to Weeek | **no, this server is read-only** |
 
 Comments are **required**, not optional. If the session cannot read them, the whole
 call fails. If fewer comments are returned than Weeek reports, the output tells
 you how many are missing.
+
+## Listing a board
+
+Pass a board link like `https://app.weeek.net/ws/{workspace}/project/{project}/board/{board}`
+to the `weeek_list_board_tasks` tool. It returns every task on the board, grouped
+by column and including completed tasks. Use `column` (a column name or id) to
+narrow it to one column, and `detail="full"` to add assignees, dates, counts and
+task links to each row. To read a task from the list in full, pass its id or link
+to `weeek_get_task`.
 
 ## Install
 
