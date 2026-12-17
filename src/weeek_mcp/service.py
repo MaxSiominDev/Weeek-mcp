@@ -1,10 +1,11 @@
-"""Assemble one task: the body, its comments, and every file it mentions."""
+"""Read one task with its comments and files, or list the tasks on a board."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
-from dataclasses import replace
+from dataclasses import dataclass
 
 import httpx2
 
@@ -12,14 +13,23 @@ from .config import Config
 from .errors import SessionExpired, WeeekError
 from .files import store
 from .files.download import fetch_attachments, fetch_comment_images
+from .render.board import render as render_board
 from .render.task import Names, render
 from .session import auth, browser, credentials, storage
 from .session.client import SessionApi
 from .session.prosemirror import ImageRef, body_of, collect_images
 from .session.storage import StoredSession
-from .url import TaskRef, parse_task_ref
+from .url import BoardRef, TaskRef, parse_board_ref, parse_task_ref
 
 TIMEOUT = 30.0
+
+
+@dataclass
+class _BoardSnapshot:
+    board: dict
+    names: Names
+    columns: list[tuple[dict, list[dict]]]
+    warnings: list[str]
 
 
 async def get_task(
@@ -36,25 +46,14 @@ async def get_task(
             client = await stack.enter_async_context(
                 httpx2.AsyncClient(timeout=TIMEOUT, follow_redirects=True)
             )
-        private = SessionApi(session.cookies, client)
 
-        try:
+        async def read(private: SessionApi) -> tuple[tuple[dict, Names, list[dict]], int]:
             task, names, files, workspace_id = await _read(private, ref, session)
-        except SessionExpired:
-            fresh = await _renew(session, client)
-            private = SessionApi(fresh, client)
-            try:
-                task, names, files, workspace_id = await _read(private, ref, session)
-            except SessionExpired:
-                raise _renewal_failed(session) from None
-            # Persist only once the fresh jar has proven itself.
-            storage.save(
-                fresh,
-                workspace_id=workspace_id,
-                email=session.email,
-                browser=session.browser,
-            )
-            session = replace(session, cookies=fresh)
+            return (task, names, files), workspace_id
+
+        (task, names, files), workspace_id, private = await _run_with_renewal(
+            session, client, read
+        )
 
         comments = [c for c in task.get("comments") or [] if isinstance(c, dict)]
 
@@ -73,14 +72,7 @@ async def get_task(
             fetch_comment_images(private, images, directory),
         )
 
-        # Keep a mid-request reissue, unless the session came from WEEEK_COOKIE.
-        if private.refreshed and not session.ephemeral:
-            storage.save(
-                private.cookies,
-                workspace_id=workspace_id,
-                email=session.email,
-                browser=session.browser,
-            )
+        _persist_refreshed(private, session, workspace_id)
 
     return render(
         task,
@@ -91,6 +83,81 @@ async def get_task(
         comment_images=comment_images,
         warnings=warnings,
     )
+
+
+async def list_board_tasks(
+    raw_url: str,
+    config: Config,
+    *,
+    column: str | None = None,
+    detail: str = "compact",
+    client: httpx2.AsyncClient | None = None,
+) -> str:
+    if detail not in ("compact", "full"):
+        raise WeeekError(f"Unknown detail level {detail!r}. Use 'compact' or 'full'.")
+
+    ref = parse_board_ref(raw_url)
+    session = config.require_session()
+
+    async with AsyncExitStack() as stack:
+        if client is None:
+            client = await stack.enter_async_context(
+                httpx2.AsyncClient(timeout=TIMEOUT, follow_redirects=True)
+            )
+
+        async def read(private: SessionApi) -> tuple[_BoardSnapshot, int]:
+            snapshot = await _read_board(private, ref, column, detail)
+            return snapshot, ref.workspace_id
+
+        snapshot, workspace_id, private = await _run_with_renewal(session, client, read)
+        _persist_refreshed(private, session, workspace_id)
+
+    return render_board(
+        snapshot.board,
+        workspace_id=workspace_id,
+        columns=snapshot.columns,
+        names=snapshot.names,
+        detail=detail,
+        warnings=snapshot.warnings,
+    )
+
+
+async def _run_with_renewal[T](
+    session: StoredSession,
+    client: httpx2.AsyncClient,
+    action: Callable[[SessionApi], Awaitable[tuple[T, int]]],
+) -> tuple[T, int, SessionApi]:
+    private = SessionApi(session.cookies, client)
+    try:
+        result, workspace_id = await action(private)
+    except SessionExpired:
+        fresh = await _renew(session, client)
+        private = SessionApi(fresh, client)
+        try:
+            result, workspace_id = await action(private)
+        except SessionExpired:
+            raise _renewal_failed(session) from None
+        # Persist only once the fresh jar has proven itself.
+        storage.save(
+            fresh,
+            workspace_id=workspace_id,
+            email=session.email,
+            browser=session.browser,
+        )
+    return result, workspace_id, private
+
+
+def _persist_refreshed(
+    private: SessionApi, session: StoredSession, workspace_id: int
+) -> None:
+    # Keep a mid-request reissue, unless the session came from WEEEK_COOKIE.
+    if private.refreshed and not session.ephemeral:
+        storage.save(
+            private.cookies,
+            workspace_id=workspace_id,
+            email=session.email,
+            browser=session.browser,
+        )
 
 
 async def _read(
@@ -109,6 +176,122 @@ async def _read(
     return task, names, files, workspace_id
 
 
+async def _read_board(
+    private: SessionApi, ref: BoardRef, column: str | None, detail: str
+) -> _BoardSnapshot:
+    board, members = await _board_and_members(private, ref, detail)
+    statuses = [
+        status
+        for status in board.get("statuses") or []
+        if isinstance(status, dict) and status.get("id") is not None
+    ]
+    selected = _select_columns(statuses, column)
+    fetched = _first_error_or(
+        await asyncio.gather(
+            *(_column_tasks(private, ref.workspace_id, status["id"]) for status in selected),
+            return_exceptions=True,
+        )
+    )
+
+    columns: list[tuple[dict, list[dict]]] = []
+    warnings: list[str] = []
+    for status, tasks in zip(selected, fetched, strict=True):
+        columns.append((status, tasks))
+        _warn_on_count_mismatch(status, tasks, warnings)
+
+    names = Names(people=_people_names(members))
+    return _BoardSnapshot(board=board, names=names, columns=columns, warnings=warnings)
+
+
+async def _board_and_members(
+    private: SessionApi, ref: BoardRef, detail: str
+) -> tuple[dict, list]:
+    requests = [private.board(ref.workspace_id, ref.board_id)]
+    if detail == "full":
+        requests.append(private.members(ref.workspace_id))
+    outcomes = await asyncio.gather(*requests, return_exceptions=True)
+
+    board = outcomes[0]
+    if isinstance(board, BaseException):
+        raise board
+
+    members = outcomes[1] if detail == "full" else []
+    return board, members if isinstance(members, list) else []
+
+
+def _select_columns(statuses: list[dict], column: str | None) -> list[dict]:
+    if column is None or not column.strip():
+        return statuses
+
+    query = column.strip()
+    for status in statuses:
+        if str(status["id"]) == query:
+            return [status]
+
+    matches = [
+        status
+        for status in statuses
+        if str(status.get("name") or "").strip().casefold() == query.casefold()
+    ]
+    if len(matches) == 1:
+        return matches
+
+    available = ", ".join(f"{s.get('name')} ({s['id']})" for s in statuses) or "none"
+    if len(matches) > 1:
+        raise WeeekError(
+            f"Column {query!r} matches more than one column on this board; pass its "
+            f"id instead. Available columns: {available}."
+        )
+    raise WeeekError(f"Board has no column {query!r}. Available columns: {available}.")
+
+
+async def _column_tasks(
+    private: SessionApi, workspace_id: int, column_id: int
+) -> list[dict]:
+    tasks: list[dict] = []
+    seen: set = set()
+    offset = 0
+    while True:
+        body = await private.column_tasks(workspace_id, column_id, offset=offset)
+        batch = [
+            task
+            for task in body.get("tasks") or []
+            if isinstance(task, dict) and task.get("id") is not None
+        ]
+        fresh = [task for task in batch if task["id"] not in seen]
+        seen.update(task["id"] for task in fresh)
+        tasks.extend(fresh)
+        if not body.get("hasMoreTasks") or not batch or not fresh:
+            break
+        offset += len(batch)
+    return tasks
+
+
+def _warn_on_count_mismatch(status: dict, tasks: list[dict], warnings: list[str]) -> None:
+    task_count = status.get("taskCount")
+    completed_count = status.get("completedTaskCount")
+    if not (isinstance(task_count, int) and isinstance(completed_count, int)):
+        return
+    expected = task_count + completed_count
+    if expected != len(tasks):
+        name = status.get("name") or status["id"]
+        warnings.append(
+            f"Weeek reports {expected} tasks in column {name!r} but returned "
+            f"{len(tasks)}. Some may be missing from this response."
+        )
+
+
+def _people_names(members: list) -> dict[str, str]:
+    people: dict[str, str] = {}
+    for member in members:
+        if isinstance(member, dict) and member.get("id"):
+            label = " ".join(
+                filter(None, [member.get("firstName"), member.get("lastName")])
+            ).strip()
+            people[str(member["id"])] = label or str(member.get("email") or member["id"])
+    return people
+
+
 def _first_error_or(results: list):
     for result in results:
         if isinstance(result, BaseException):
@@ -123,12 +306,7 @@ async def _lookups(private: SessionApi, workspace_id: int) -> Names:
     )
     names = Names()
     if isinstance(members, list):
-        for member in members:
-            if isinstance(member, dict) and member.get("id"):
-                label = " ".join(
-                    filter(None, [member.get("firstName"), member.get("lastName")])
-                ).strip()
-                names.people[str(member["id"])] = label or str(member.get("email") or member["id"])
+        names.people = _people_names(members)
     if isinstance(projects, list):
         for project in projects:
             if isinstance(project, dict) and project.get("id") is not None:

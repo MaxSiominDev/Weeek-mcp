@@ -6,13 +6,17 @@ outright, so the cookie is the only way in. Undocumented.
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx2
 
-from ..errors import ApiError, SessionExpired, TaskNotFound
+from ..errors import ApiError, BoardNotFound, SessionExpired, TaskNotFound
 from ..http import UNAUTHENTICATED, envelope, failure_code, raise_for_envelope, request
 from .cookies import is_session_cookie, to_header
 
 BASE = "https://api.weeek.net"
+
+BOARD_COLUMN_PAGE = 20
 
 _HEADERS = {
     "Accept": "application/json, text/plain, */*",
@@ -69,6 +73,25 @@ class SessionApi:
     async def projects(self, workspace_id: int) -> list[dict]:
         return (await self._get(f"/ws/{workspace_id}/tm/projects")).get("projects", [])
 
+    async def board(self, workspace_id: int, board_id: int) -> dict:
+        try:
+            body = await self._get(f"/ws/{workspace_id}/tm/boards/{board_id}")
+        except ApiError as exc:
+            if exc.status == 404:
+                raise BoardNotFound(board_id) from None
+            raise
+        if not body.get("id"):
+            raise BoardNotFound(board_id)
+        return body
+
+    async def column_tasks(
+        self, workspace_id: int, column_id: int, *, offset: int
+    ) -> dict:
+        return await self._post(
+            f"/ws/{workspace_id}/tm/board-columns/{column_id}/tasks",
+            {"perPage": BOARD_COLUMN_PAGE, "offset": offset},
+        )
+
     async def download(self, url: str) -> httpx2.Response:
         response = await request(
             self._client,
@@ -84,8 +107,14 @@ class SessionApi:
         return response
 
     async def _get(self, path: str, params: dict | None = None) -> dict:
+        return await self._request("GET", path, params=params)
+
+    async def _post(self, path: str, payload: dict) -> dict:
+        return await self._request("POST", path, json=payload)
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> dict:
         response = await request(
-            self._client, "GET", f"{BASE}{path}", headers=self._auth_headers, params=params
+            self._client, method, f"{BASE}{path}", headers=self._auth_headers, **kwargs
         )
         self._absorb(response)
         if response.status_code in (401, 403):

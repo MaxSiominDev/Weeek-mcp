@@ -1,6 +1,13 @@
 import pytest
 
-from weeek_mcp.url import TaskRef, TaskRefError, parse_task_ref
+from weeek_mcp.url import (
+    BoardRef,
+    BoardRefError,
+    TaskRef,
+    TaskRefError,
+    parse_board_ref,
+    parse_task_ref,
+)
 
 # Verbatim from the address bar, the shape that actually gets pasted.
 REAL = (
@@ -73,3 +80,32 @@ def test_empty_input_is_rejected():
 def test_non_numeric_modal_id_is_ignored_and_reported():
     with pytest.raises(TaskRefError, match="does not point at a task"):
         parse_task_ref("https://app.weeek.net/ws/424242/project/1?m_task_id=abc")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://app.weeek.net/ws/424242/project/7/board/9",
+        "https://app.weeek.net/ws/424242/project/7/board/9/",
+        "https://app.weeek.net/ws/424242/project/7/board/9?view=list#top",
+        "app.weeek.net/ws/424242/project/7/board/9",
+        "https://app.weeek.net/ws/424242/project/7/board/9?m_task_id=501",
+    ],
+)
+def test_board_links_parse_to_workspace_and_board(raw):
+    assert parse_board_ref(raw) == BoardRef(workspace_id=424242, board_id=9)
+
+
+def test_task_link_is_rejected_as_a_board():
+    with pytest.raises(BoardRefError, match="does not point at a board"):
+        parse_board_ref("https://app.weeek.net/ws/424242/task/154")
+
+
+def test_board_parser_rejects_a_foreign_host():
+    with pytest.raises(BoardRefError, match="not a Weeek link"):
+        parse_board_ref("https://app.weeek.net.evil.com/ws/1/project/2/board/3")
+
+
+def test_board_parser_rejects_empty_input():
+    with pytest.raises(BoardRefError, match="Empty input"):
+        parse_board_ref("   ")

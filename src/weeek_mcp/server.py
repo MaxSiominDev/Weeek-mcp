@@ -1,9 +1,9 @@
-"""The MCP surface: a single tool that reads one task."""
+"""The MCP surface: read one task, or list the tasks on a board."""
 
 from __future__ import annotations
 
 import logging
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent
@@ -11,7 +11,7 @@ from pydantic import Field
 
 from . import config, service
 from .errors import WeeekError
-from .url import TaskRefError
+from .url import BoardRefError, TaskRefError
 
 log = logging.getLogger("weeek_mcp")
 
@@ -25,9 +25,22 @@ Images (screenshots, pasted pictures in comments) are downloaded to /tmp and \
 reported as absolute file paths. They are NOT included in this tool's output, so \
 open them with the Read tool to actually see them.
 
-This tool does not search, list or modify anything. It reads one task at a time \
-and cannot write to Weeek at all. To read a different task, call it again with \
-that task's link.\
+This tool reads one task at a time and cannot write to Weeek at all. To list every \
+task on a board first, use weeek_list_board_tasks. To read a different task, call \
+this tool again with that task's link.\
+"""
+
+BOARD_DESCRIPTION = """\
+List every task on a Weeek board, grouped by column. Accepts a board link like \
+https://app.weeek.net/ws/{workspace}/project/{project}/board/{board}.
+
+Completed tasks are included and marked. By default each task is one compact line \
+with its id, title, and completed flag. Set detail to "full" to add status, \
+priority, type, assignees, author, dates, comment and file counts, and a task link.
+
+Pass column to list only one column, by name or numeric id, for example "Backlog". \
+Use a task id or link from this list with weeek_get_task to read that task in full. \
+This tool cannot write to Weeek.\
 """
 
 
@@ -58,6 +71,51 @@ def build() -> MCPServer:
         except (WeeekError, TaskRefError, config.ConfigError) as exc:
             # A genuine bug should still crash, not become advice.
             log.warning("weeek_get_task failed: %s", type(exc).__name__)
+            return CallToolResult(content=[TextContent(type="text", text=str(exc))], is_error=True)
+
+        return CallToolResult(content=[TextContent(type="text", text=markdown)])
+
+    @mcp.tool(
+        title="List tasks on a Weeek board",
+        description=BOARD_DESCRIPTION,
+        annotations={"readOnlyHint": True, "openWorldHint": True},
+        structured_output=False,
+    )
+    async def weeek_list_board_tasks(
+        url: Annotated[
+            str,
+            Field(
+                description=(
+                    "A Weeek board link copied from the browser, like "
+                    "https://app.weeek.net/ws/{workspace}/project/{project}/board/{board}."
+                )
+            ),
+        ],
+        column: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional column name or numeric id. Only tasks in that column "
+                    "are returned. Names match case-insensitively."
+                )
+            ),
+        ] = None,
+        detail: Annotated[
+            Literal["compact", "full"],
+            Field(
+                description=(
+                    "compact (default) gives id, title and completed flag; full adds "
+                    "status, priority, type, assignees, author, dates, counts and a link."
+                )
+            ),
+        ] = "compact",
+    ) -> CallToolResult:
+        try:
+            markdown = await service.list_board_tasks(
+                url, config.load(), column=column, detail=detail
+            )
+        except (WeeekError, BoardRefError, config.ConfigError) as exc:
+            log.warning("weeek_list_board_tasks failed: %s", type(exc).__name__)
             return CallToolResult(content=[TextContent(type="text", text=str(exc))], is_error=True)
 
         return CallToolResult(content=[TextContent(type="text", text=markdown)])
