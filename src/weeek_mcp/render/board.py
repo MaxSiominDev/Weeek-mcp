@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .task import PRIORITIES, Names, format_date, is_truthy
+from .task import is_truthy
 
 
 def render(
@@ -10,14 +10,14 @@ def render(
     *,
     workspace_id: int,
     columns: list[tuple[dict, list[dict]]],
-    names: Names,
     detail: str,
+    full_tasks: dict[int, str] | None = None,
     warnings: list[str] | None = None,
 ) -> str:
     parts = [_header(board, workspace_id)]
 
     for status, tasks in columns:
-        parts.append(_column(status, tasks, workspace_id, names, detail))
+        parts.append(_column(status, tasks, detail, full_tasks or {}))
 
     if warnings:
         parts.append("## Warnings\n" + "\n".join(f"- {w}" for w in warnings))
@@ -38,17 +38,20 @@ def _header(board: dict, workspace_id: int) -> str:
 
 
 def _column(
-    status: dict, tasks: list[dict], workspace_id: int, names: Names, detail: str
+    status: dict,
+    tasks: list[dict],
+    detail: str,
+    full_tasks: dict[int, str],
 ) -> str:
     name = status.get("name") or f"Column {status.get('id')}"
-    lines = [f"## {name} ({len(tasks)})", ""]
+    heading = f"## {name} ({len(tasks)})"
     if not tasks:
-        lines.append("_(none)_")
-    elif detail == "full":
-        lines.extend("\n".join(_full_task(task, workspace_id, names)) for task in tasks)
+        return f"{heading}\n\n_(none)_"
+    if detail == "full":
+        body = "\n\n".join(full_tasks[task.get("id")].strip() for task in tasks)
     else:
-        lines.extend(_compact_task(task) for task in tasks)
-    return "\n".join(lines)
+        body = "\n".join(_compact_task(task) for task in tasks)
+    return f"{heading}\n\n{body}"
 
 
 def _compact_task(task: dict) -> str:
@@ -56,43 +59,3 @@ def _compact_task(task: dict) -> str:
     if is_truthy(task.get("completed")):
         line += " (completed)"
     return line
-
-
-def _full_task(task: dict, workspace_id: int, names: Names) -> list[str]:
-    state = "completed" if is_truthy(task.get("completed")) else "open"
-    bits = [f"**Status:** {state}"]
-    priority = PRIORITIES.get(task.get("priority"))
-    if priority:
-        bits.append(f"**Priority:** {priority}")
-    if task.get("type") and task["type"] != "action":
-        bits.append(f"**Type:** {task['type']}")
-
-    lines = [f"- #{task.get('id')} {task.get('title') or '(untitled)'}"]
-    lines.append("  - " + " · ".join(bits))
-
-    assignees = [names.person(a) for a in task.get("assignees") or []]
-    if assignees:
-        lines.append(f"  - **Assignees:** {', '.join(assignees)}")
-    if task.get("authorId"):
-        lines.append(f"  - **Author:** {names.person(task['authorId'])}")
-
-    dates = []
-    if task.get("startDateTime"):
-        dates.append(f"starts {format_date(task['startDateTime'])}")
-    if task.get("dueDateTime"):
-        dates.append(f"due {format_date(task['dueDateTime'])}")
-    if task.get("createdAt"):
-        dates.append(f"created {format_date(task['createdAt'])}")
-    if dates:
-        lines.append("  - **Dates:** " + ", ".join(dates))
-
-    counts = []
-    if isinstance(task.get("commentsCount"), int):
-        counts.append(f"**Comments:** {task['commentsCount']}")
-    if isinstance(task.get("filesCount"), int):
-        counts.append(f"**Files:** {task['filesCount']}")
-    if counts:
-        lines.append("  - " + " · ".join(counts))
-
-    lines.append(f"  - https://app.weeek.net/ws/{workspace_id}/task/{task.get('id')}")
-    return lines

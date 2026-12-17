@@ -34,6 +34,7 @@ async def test_the_description_states_where_images_go(configured):
     assert "weeek_list_board_tasks" in tools["weeek_get_task"].description
     assert "column" in tools["weeek_list_board_tasks"].description
     assert "full" in tools["weeek_list_board_tasks"].description
+    assert "Read tool" in tools["weeek_list_board_tasks"].description
 
 
 async def test_a_task_comes_back_as_one_text_block(monkeypatch, configured):

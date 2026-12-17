@@ -76,7 +76,7 @@ Accepts a board link and returns its tasks grouped by column.
 Optional parameters:
 
 - `column`: filter by column name or ID.
-- `detail="full"`: include assignees, dates, counts and task links.
+- `detail="full"`: fetch each task's full content like `weeek_get_task`, including description, comments and downloaded file paths. Can be slow on a whole board, so use `column` when you only need one column.
 
 ## Limitations
 
