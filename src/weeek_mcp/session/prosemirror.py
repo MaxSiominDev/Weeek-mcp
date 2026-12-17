@@ -41,9 +41,8 @@ def collect_images(doc: Any) -> list[ImageRef]:
         if isinstance(node, dict):
             if node.get("type") == "image":
                 attrs = node.get("attrs") or {}
-                link = attrs.get("link") or attrs.get("src")
-                if link:
-                    found.append(ImageRef(link, attrs.get("name"), attrs.get("size")))
+                link = attrs.get("link") or attrs.get("src") or ""
+                found.append(ImageRef(link, attrs.get("name"), attrs.get("size")))
             # Descend through every value, not just "content".
             for value in node.values():
                 if isinstance(value, (dict, list)):

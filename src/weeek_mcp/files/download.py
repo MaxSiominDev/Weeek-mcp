@@ -3,7 +3,8 @@ so every failure becomes a note instead of an exception."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx2
@@ -29,6 +30,7 @@ class Downloaded:
     skipped: str | None = None
     # Files hosted elsewhere. Weeek's own URLs are credentials, never rendered.
     external: bool = False
+    name_from_url: bool = False
 
     @property
     def viewable(self) -> bool:
@@ -78,19 +80,46 @@ async def _fetch_attachment(api: SessionApi, record: dict, directory: Path) -> D
     )
 
 
-async def fetch_comment_images(
-    api: SessionApi, images: list[ImageRef], directory: Path
-) -> dict[str, Downloaded]:
-    seen: dict[str, Downloaded] = {}
+async def fetch_inline_images(
+    api: SessionApi,
+    images: list[ImageRef],
+    directory: Path,
+    attachments: Sequence[Downloaded] = (),
+) -> dict[ImageRef, Downloaded]:
+    results: dict[ImageRef, Downloaded] = {}
+    downloaded: dict[str, Downloaded] = {}
     for image in images:
-        if image.link in seen:
-            continue
-        seen[image.link] = await _fetch_comment_image(api, image, directory)
-    return seen
+        known = _attachment_for(image, attachments)
+        if known is not None:
+            results[image] = known
+        elif image.link:
+            if image.link not in downloaded:
+                downloaded[image.link] = await _fetch_inline_image(api, image, directory)
+            results[image] = downloaded[image.link]
+    return results
 
 
-async def _fetch_comment_image(api: SessionApi, image: ImageRef, directory: Path) -> Downloaded:
-    name = image.name or _name_from_url(image.link)
+def _attachment_for(image: ImageRef, attachments: Sequence[Downloaded]) -> Downloaded | None:
+    if image.link:
+        return next((a for a in attachments if a.url == image.link), None)
+    if not image.name:
+        return None
+    named = [a for a in attachments if a.name == image.name]
+    if image.size is not None:
+        return next((a for a in named if a.size == image.size), None)
+    return named[0] if len(named) == 1 else None
+
+
+async def _fetch_inline_image(api: SessionApi, image: ImageRef, directory: Path) -> Downloaded:
+    if image.name:
+        return await _load_inline_image(api, image, image.name, directory)
+    downloaded = await _load_inline_image(api, image, _name_from_url(image.link), directory)
+    return replace(downloaded, name_from_url=True)
+
+
+async def _load_inline_image(
+    api: SessionApi, image: ImageRef, name: str, directory: Path
+) -> Downloaded:
     if isinstance(image.size, int) and image.size > MAX_BYTES:
         return Downloaded(name=name, size=image.size, url=image.link, skipped=_too_big(image.size))
 
