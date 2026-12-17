@@ -497,3 +497,90 @@ async def test_a_bare_task_id_uses_the_stored_workspace(config):
         out = await service.get_task("154", config, client=client)
 
     assert "# Login screen falls over on rotate" in out
+
+
+def handler_with(files=None, task=None):
+    def custom(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if files is not None and path == "/ws/424242/tm/tasks/154/files":
+            SEEN.append(request)
+            return json_response(files)
+        if task is not None and path == "/ws/424242/tm/tasks/154":
+            SEEN.append(request)
+            return json_response(task)
+        return handler(request)
+
+    return custom
+
+
+async def test_inline_images_share_their_attachment_download(config, tmp_path):
+    task = json.loads(json.dumps(INTERNAL_TASK))
+    task["task"]["content"]["data"]["content"][1]["attrs"] = {"link": DESCRIPTION_IMAGE}
+    files = json.loads(json.dumps(FILES))
+    files["files"] += [
+        {
+            "id": "body-img-uuid",
+            "name": "body-shot.png",
+            "service": "weeek",
+            "size": len(PNG),
+            "downloadLink": DESCRIPTION_IMAGE,
+            "mimeType": "image/png",
+        },
+        {
+            "id": "img-uuid",
+            "name": "shot.png",
+            "service": "weeek",
+            "size": len(PNG),
+            "downloadLink": COMMENT_IMAGE,
+            "mimeType": "image/png",
+        },
+    ]
+
+    async with client_returning(handler_with(files=files, task=task)) as client:
+        out = await service.get_task(URL, config, client=client)
+
+    body_saved = tmp_path / "weeek-mcp" / "154" / "body-shot.png"
+    comment_saved = tmp_path / "weeek-mcp" / "154" / "shot.png"
+    description = out.split("## Description")[1].split("##")[0]
+    assert f"[body-shot.png: open `{body_saved}` with Read]" in description
+    assert f"`{body_saved}`" in out
+    assert f"`{comment_saved}`" in out
+    assert sorted(p.name for p in body_saved.parent.iterdir()) == [
+        "body-shot.png",
+        "diagram.png",
+        "shot.png",
+    ]
+    assert len(sent_to(lambda r: r.url.path == "/ws/424242/files/body-img-uuid")) == 1
+    assert len(sent_to(lambda r: r.url.path == "/ws/424242/files/img-uuid")) == 1
+
+
+async def test_a_linkless_image_uses_its_attachment(config, tmp_path):
+    task = json.loads(json.dumps(INTERNAL_TASK))
+    task["task"]["content"]["data"]["content"][1]["attrs"] = {
+        "link": None,
+        "name": "diagram.png",
+        "size": len(PNG),
+    }
+
+    async with client_returning(handler_with(task=task)) as client:
+        out = await service.get_task(URL, config, client=client)
+
+    saved = tmp_path / "weeek-mcp" / "154" / "diagram.png"
+    description = out.split("## Description")[1].split("##")[0]
+    assert f"[diagram.png: open `{saved}` with Read]" in description
+    assert "not downloaded" not in description
+    assert len(sent_to(lambda r: r.url.path == "/ws/424242/files/att-uuid")) == 1
+
+
+async def test_an_unnamed_image_downloaded_from_its_url_is_labelled_image(config, tmp_path):
+    task = json.loads(json.dumps(INTERNAL_TASK))
+    task["task"]["comments"][0]["content"]["data"]["content"][1]["attrs"] = {
+        "link": COMMENT_IMAGE
+    }
+
+    async with client_returning(handler_with(task=task)) as client:
+        out = await service.get_task(URL, config, client=client)
+
+    saved = tmp_path / "weeek-mcp" / "154" / "img-uuid.png"
+    assert f"[image: open `{saved}` with Read]" in out
+    assert "img-uuid: open" not in out

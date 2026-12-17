@@ -195,7 +195,7 @@ async def test_one_broken_attachment_does_not_stop_the_others(directory):
     assert fine.viewable is True
 
 
-async def test_the_same_comment_image_is_only_downloaded_once(directory):
+async def test_the_same_inline_image_is_only_downloaded_once(directory):
     calls = 0
 
     def handler(_request: httpx2.Request) -> httpx2.Response:
@@ -206,21 +206,123 @@ async def test_the_same_comment_image_is_only_downloaded_once(directory):
     link = "https://api.weeek.net/ws/424242/files/dup"
     async with client_returning(handler) as client:
         api = SessionApi({"weeek_session": "s"}, client)
-        results = await download.fetch_comment_images(
+        results = await download.fetch_inline_images(
             api, [ImageRef(link, "a.png"), ImageRef(link, "a.png")], directory
         )
 
     assert calls == 1
-    assert set(results) == {link}
+    assert len(results) == 1
+    assert next(iter(results.values())).path.name == "a.png"
 
 
-async def test_a_comment_image_that_fails_is_reported_not_raised(directory):
+async def test_an_inline_image_matching_an_attachment_is_not_downloaded_again(directory):
+    calls = 0
+
+    def handler(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(200, content=PNG, headers={"content-type": "image/png"})
+
+    async with client_returning(handler) as client:
+        api = SessionApi({"weeek_session": "s"}, client)
+        attachments = await download.fetch_attachments(api, [record()], directory)
+        ref = ImageRef(LINK, "shot.png", len(PNG))
+        results = await download.fetch_inline_images(api, [ref], directory, attachments)
+
+    assert calls == 1
+    assert results[ref] is attachments[0]
+    assert [p.name for p in directory.iterdir()] == ["shot.png"]
+
+
+async def test_a_linkless_inline_image_matches_its_attachment_by_name_and_size(directory):
+    async with client_returning(serve()) as client:
+        api = SessionApi({"weeek_session": "s"}, client)
+        attachments = await download.fetch_attachments(api, [record()], directory)
+        ref = ImageRef("", "shot.png", len(PNG))
+        results = await download.fetch_inline_images(api, [ref], directory, attachments)
+
+    assert results[ref] is attachments[0]
+
+
+async def test_a_linkless_inline_image_with_a_different_size_stays_unresolved(directory):
+    async with client_returning(serve()) as client:
+        api = SessionApi({"weeek_session": "s"}, client)
+        attachments = await download.fetch_attachments(api, [record()], directory)
+        ref = ImageRef("", "shot.png", len(PNG) + 1)
+        results = await download.fetch_inline_images(api, [ref], directory, attachments)
+
+    assert results == {}
+
+
+async def test_an_unnamed_inline_image_takes_the_attachment_name(directory):
+    async with client_returning(serve()) as client:
+        api = SessionApi({"weeek_session": "s"}, client)
+        attachments = await download.fetch_attachments(api, [record()], directory)
+        ref = ImageRef(LINK)
+        results = await download.fetch_inline_images(api, [ref], directory, attachments)
+
+    assert results[ref] is attachments[0]
+    assert results[ref].name == "shot.png"
+
+
+async def test_two_linkless_inline_images_match_their_own_attachments(directory):
+    other = record(id="f2", name="other.png", downloadLink=LINK + "-other")
+    async with client_returning(serve()) as client:
+        api = SessionApi({"weeek_session": "s"}, client)
+        attachments = await download.fetch_attachments(api, [record(), other], directory)
+        first = ImageRef("", "shot.png", len(PNG))
+        second = ImageRef("", "other.png", len(PNG))
+        results = await download.fetch_inline_images(
+            api, [first, second], directory, attachments
+        )
+
+    assert results[first] is attachments[0]
+    assert results[second] is attachments[1]
+
+
+async def test_a_linkless_image_without_a_size_matches_only_an_unambiguous_name(directory):
+    other = record(id="f2", name="shot.png", downloadLink=LINK + "-other")
+    async with client_returning(serve()) as client:
+        api = SessionApi({"weeek_session": "s"}, client)
+        single = await download.fetch_attachments(api, [record()], directory)
+        ref = ImageRef("", "shot.png")
+        results = await download.fetch_inline_images(api, [ref], directory, single)
+        assert results[ref] is single[0]
+
+        both = await download.fetch_attachments(api, [record(), other], store.task_dir(155))
+        results = await download.fetch_inline_images(api, [ref], store.task_dir(156), both)
+
+    assert results == {}
+
+
+async def test_a_linkful_inline_image_is_not_bound_to_a_skipped_same_name_attachment(directory):
+    calls = 0
+
+    def handler(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(200, content=PNG, headers={"content-type": "image/png"})
+
+    async with client_returning(handler) as client:
+        api = SessionApi({"weeek_session": "s"}, client)
+        attachments = await download.fetch_attachments(
+            api, [record(name="shot.png", downloadLink=None)], directory
+        )
+        ref = ImageRef(LINK, "shot.png", len(PNG))
+        results = await download.fetch_inline_images(api, [ref], directory, attachments)
+
+    assert calls == 1
+    assert results[ref].viewable is True
+    assert results[ref].path.read_bytes() == PNG
+
+
+async def test_an_inline_image_that_fails_is_reported_not_raised(directory):
     def handler(_request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("gone")
 
     async with client_returning(handler) as client:
         api = SessionApi({"weeek_session": "s"}, client)
-        results = await download.fetch_comment_images(
+        results = await download.fetch_inline_images(
             api, [ImageRef("https://api.weeek.net/ws/1/files/x", "a.png")], directory
         )
 
@@ -229,13 +331,13 @@ async def test_a_comment_image_that_fails_is_reported_not_raised(directory):
     assert "download failed" in result.skipped
 
 
-async def test_an_unnamed_comment_image_falls_back_to_its_url(directory):
+async def test_an_unnamed_inline_image_falls_back_to_its_url(directory):
     def handler(_request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, content=PNG, headers={"content-type": "image/png"})
 
     async with client_returning(handler) as client:
         api = SessionApi({"weeek_session": "s"}, client)
-        results = await download.fetch_comment_images(
+        results = await download.fetch_inline_images(
             api, [ImageRef("https://api.weeek.net/ws/1/files/9f3c-uuid")], directory
         )
 
@@ -243,3 +345,4 @@ async def test_an_unnamed_comment_image_falls_back_to_its_url(directory):
     # Named from the URL and given the extension its bytes call for, so the file
     # is opened as an image rather than as text.
     assert result.path.name == "9f3c-uuid.png"
+    assert result.name_from_url is True

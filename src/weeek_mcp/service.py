@@ -12,7 +12,7 @@ import httpx2
 from .config import Config
 from .errors import SessionExpired, WeeekError
 from .files import store
-from .files.download import Downloaded, fetch_attachments, fetch_comment_images
+from .files.download import Downloaded, fetch_attachments, fetch_inline_images
 from .render.board import render as render_board
 from .render.task import Names, render
 from .session import auth, browser, credentials, storage
@@ -30,7 +30,7 @@ class _TaskContent:
     task: dict
     comments: list[dict]
     attachments: list[Downloaded]
-    comment_images: dict[str, Downloaded]
+    comment_images: dict[ImageRef, Downloaded]
     warnings: list[str]
 
 
@@ -309,10 +309,8 @@ async def _collect_task_content(
     directory = store.task_dir(task_id)
     images: list[ImageRef] = collect_images([body_of(task)])
     images += collect_images([body_of(c) for c in comments])
-    attachments, comment_images = await asyncio.gather(
-        fetch_attachments(private, files, directory),
-        fetch_comment_images(private, images, directory),
-    )
+    attachments = await fetch_attachments(private, files, directory)
+    comment_images = await fetch_inline_images(private, images, directory, attachments)
     return _TaskContent(
         task=task,
         comments=comments,

@@ -129,6 +129,12 @@ def test_collect_images_finds_nested_nodes():
     ]
 
 
+def test_collect_images_keeps_an_image_without_a_link():
+    image = {"type": "image", "attrs": {"link": None, "name": "local.png", "size": 321}}
+
+    assert collect_images(doc(para(image))) == [ImageRef("", "local.png", 321)]
+
+
 def test_images_can_be_rewritten_to_local_paths():
     image = {"type": "image", "attrs": {"link": "https://api.weeek.net/x", "name": "shot.png"}}
     body = doc(para(image))

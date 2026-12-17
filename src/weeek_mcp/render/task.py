@@ -33,7 +33,7 @@ def render(
     names: Names,
     comments: list[dict],
     attachments: list[Downloaded],
-    comment_images: dict[str, Downloaded],
+    comment_images: dict[ImageRef, Downloaded],
     warnings: list[str] | None = None,
     heading_level: int = 1,
 ) -> str:
@@ -95,7 +95,7 @@ def _header(task: dict, url: str, names: Names, heading_level: int) -> str:
     return "\n".join(lines)
 
 
-def _description(task: dict, images: dict[str, Downloaded], heading_level: int) -> str:
+def _description(task: dict, images: dict[ImageRef, Downloaded], heading_level: int) -> str:
     # The body is the same ProseMirror dialect comments use, images included.
     body = to_markdown(body_of(task), image_text=lambda ref: _image_line(ref, images))
     heading = "#" * heading_level
@@ -125,7 +125,7 @@ def _attachments(attachments: list[Downloaded], heading_level: int) -> str:
 
 
 def _comments(
-    comments: list[dict], names: Names, images: dict[str, Downloaded], heading_level: int
+    comments: list[dict], names: Names, images: dict[ImageRef, Downloaded], heading_level: int
 ) -> str:
     heading = "#" * heading_level
     if not comments:
@@ -143,7 +143,7 @@ def _comments(
 
 
 def _comment(
-    comment: dict, by_id: dict, names: Names, images: dict[str, Downloaded], level: int
+    comment: dict, by_id: dict, names: Names, images: dict[ImageRef, Downloaded], level: int
 ) -> str:
     author = _author(comment, names)
     when = format_date(comment.get("sentAt") or "")
@@ -159,9 +159,10 @@ def _comment(
     return f"{head}\n\n{body or '_(empty)_'}\n"
 
 
-def _image_line(ref: ImageRef, images: dict[str, Downloaded]) -> str:
-    downloaded = images.get(ref.link)
-    label = ref.name or "image"
+def _image_line(ref: ImageRef, images: dict[ImageRef, Downloaded]) -> str:
+    downloaded = images.get(ref)
+    named = downloaded.name if downloaded and not downloaded.name_from_url else None
+    label = ref.name or named or "image"
     if downloaded is None:
         return f"[{label}: not downloaded]"
     # Viewable, not merely on disk: an SVG or a PDF must not be offered as an image.
